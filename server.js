@@ -1,24 +1,14 @@
 /**
- * Impact Animator Export Relay
- * Node.js 18+ / 20+ / 22+
+ * Impact Animator Export Relay v1.1.0
  *
- * This tiny service replaces the Roblox Open Cloud API-key setup.
+ * Changes from the first relay:
+ * - Adds a homepage so opening the Render URL looks intentional.
+ * - Codes remain reusable UNTIL their 10-minute expiration.
+ *   This makes Studio testing much less frustrating.
+ * - More descriptive 404 response.
+ * - /health still shows activeCodes.
  *
- * Endpoints:
- *   POST /api/impact-animator/export
- *   GET  /api/impact-animator/export/:code
- *   GET  /health
- *
- * Behavior:
- * - Generates short IMPXXXXXXXX codes.
- * - Stores payload in memory.
- * - Expires payload after 10 minutes.
- * - Deletes a code after successful redemption.
- *
- * IMPORTANT:
- * Memory storage is perfect for testing, but restarting the Node process
- * invalidates all outstanding codes. If you want codes to survive process
- * restarts, swap the Map() for Redis / Upstash / a database.
+ * Replace your old server.js with this file and redeploy Render.
  */
 
 const express = require("express");
@@ -45,8 +35,8 @@ function randomCode() {
   return `IMP${suffix}`;
 }
 
-function newUniqueCode() {
-  for (let i = 0; i < 30; i++) {
+function uniqueCode() {
+  for (let attempt = 0; attempt < 50; attempt++) {
     const code = randomCode();
 
     if (!exportsByCode.has(code)) {
@@ -54,7 +44,7 @@ function newUniqueCode() {
     }
   }
 
-  throw new Error("Could not generate a unique export code.");
+  throw new Error("Unable to create a unique IMP code.");
 }
 
 function cleanupExpired() {
@@ -67,12 +57,25 @@ function cleanupExpired() {
   }
 }
 
-setInterval(cleanupExpired, 60_000).unref();
+setInterval(cleanupExpired, 30_000).unref();
+
+app.get("/", (_req, res) => {
+  res
+    .status(200)
+    .type("text/plain")
+    .send(
+      "Impact Animator Export Relay is online.\n" +
+      "Use /health to view relay status."
+    );
+});
 
 app.get("/health", (_req, res) => {
+  cleanupExpired();
+
   res.json({
     ok: true,
     service: "impact-animator-export",
+    version: "1.1.0",
     activeCodes: exportsByCode.size,
   });
 });
@@ -89,19 +92,26 @@ app.post("/api/impact-animator/export", (req, res) => {
     });
   }
 
-  const code = newUniqueCode();
+  const code = uniqueCode();
   const createdAtMs = Date.now();
   const expiresAtMs = createdAtMs + TTL_MS;
 
+  const storedPayload = {
+    ...payload,
+    code,
+    createdAt: Math.floor(createdAtMs / 1000),
+    expiresAt: Math.floor(expiresAtMs / 1000),
+  };
+
   exportsByCode.set(code, {
-    payload: {
-      ...payload,
-      code,
-      createdAt: Math.floor(createdAtMs / 1000),
-      expiresAt: Math.floor(expiresAtMs / 1000),
-    },
+    payload: storedPayload,
     expiresAtMs,
   });
+
+  console.log(
+    `[Impact Animator] Created ${code} ` +
+    `(active=${exportsByCode.size})`
+  );
 
   return res.json({
     ok: true,
@@ -114,12 +124,15 @@ app.post("/api/impact-animator/export", (req, res) => {
 app.get("/api/impact-animator/export/:code", (req, res) => {
   cleanupExpired();
 
-  const code = String(req.params.code || "").trim().toUpperCase();
+  const code = String(req.params.code || "")
+    .trim()
+    .toUpperCase();
 
   if (!/^IMP[A-Z0-9]{8}$/.test(code)) {
     return res.status(400).json({
       ok: false,
-      error: "INVALID_CODE",
+      error: "INVALID_CODE_FORMAT",
+      message: "Impact Animator codes use IMP followed by 8 characters.",
     });
   }
 
@@ -129,19 +142,22 @@ app.get("/api/impact-animator/export/:code", (req, res) => {
     return res.status(404).json({
       ok: false,
       error: "CODE_NOT_FOUND_OR_EXPIRED",
+      message:
+        "This code is not on this relay. It may have expired, " +
+        "the relay may have restarted, or the game may have generated " +
+        "the code using an older exporter.",
     });
   }
 
-  // One-time redemption. Remove this line if you want codes reusable
-  // during their 10-minute lifetime.
-  exportsByCode.delete(code);
-
   return res.json({
     ok: true,
+    expiresAt: Math.floor(entry.expiresAtMs / 1000),
     export: entry.payload,
   });
 });
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log(`[Impact Animator Export Relay] listening on port ${PORT}`);
+  console.log(
+    `[Impact Animator Export Relay v1.1.0] listening on port ${PORT}`
+  );
 });
