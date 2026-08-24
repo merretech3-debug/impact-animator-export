@@ -1,38 +1,27 @@
 --[[====================================================================
-IMPACT ANIMATOR STUDIO IMPORTER v1.4.0
-REAL KEYFRAMESEQUENCE IMPORTER
+IMPACT ANIMATOR STUDIO IMPORTER v1.5.0
+CANONICAL KEYFRAMESEQUENCE IMPORTER
 ==========================================================================
 
-Backend:
+BACKEND:
 https://impact-animator-export.onrender.com
 
-THIS VERSION IMPORTS THE NEW CANONICAL FORMAT:
-payload.keyframeSequences
+Reads ONLY the canonical V5.2 keyframeSequences field when present.
+Reconstructs:
+KeyframeSequence -> Keyframe -> hierarchical Pose tree.
 
-It reconstructs the EXACT:
-KeyframeSequence
-  -> Keyframe
-      -> Pose hierarchy
+Also reconstructs avatar HumanoidDescription and rig Pivot.
 
-It no longer has to guess joint tracks when the V5.0 export is present.
-
-Also:
-✓ actual avatar HumanoidDescription
-✓ SourceUserId fallback
-✓ rig pivots / multi-rig spacing
-✓ one KeyframeSequence per rig
-✓ #animsaves folder
-✓ version check
-✓ real keyframe count
 ====================================================================]]--
 
-local HttpService=game:GetService("HttpService")
-local Players=game:GetService("Players")
-local Selection=game:GetService("Selection")
-local ChangeHistoryService=game:GetService("ChangeHistoryService")
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local Selection = game:GetService("Selection")
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
+local KeyframeSequenceProvider = game:GetService("KeyframeSequenceProvider")
 
-local PLUGIN_VERSION="1.4.0"
-local BACKEND_BASE_URL="https://impact-animator-export.onrender.com"
+local PLUGIN_VERSION = "1.5.0"
+local BACKEND_BASE_URL = "https://impact-animator-export.onrender.com"
 
 local RED=Color3.fromRGB(205,28,40)
 local RED2=Color3.fromRGB(239,39,55)
@@ -44,18 +33,11 @@ local MUTED=Color3.fromRGB(165,165,176)
 local BORDER=Color3.fromRGB(58,58,68)
 
 local toolbar=plugin:CreateToolbar("Impact Animator")
-local openButton=toolbar:CreateButton(
-	"Impact Animator Importer",
-	"Import an IMP animation code",
-	""
-)
+local openButton=toolbar:CreateButton("Impact Animator Importer","Import an IMP animation code","")
 
 local widget=plugin:CreateDockWidgetPluginGui(
-	"ImpactAnimatorImporterV140",
-	DockWidgetPluginGuiInfo.new(
-		Enum.InitialDockState.Float,false,false,
-		500,380,410,310
-	)
+	"ImpactAnimatorImporterV150",
+	DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float,false,false,510,400,420,320)
 )
 widget.Title="Impact Animator Importer"
 
@@ -65,23 +47,22 @@ root.BackgroundColor3=BG
 root.BorderSizePixel=0
 root.Parent=widget
 
-local padding=Instance.new("UIPadding")
-padding.PaddingLeft=UDim.new(0,16)
-padding.PaddingRight=UDim.new(0,16)
-padding.PaddingTop=UDim.new(0,16)
-padding.PaddingBottom=UDim.new(0,16)
-padding.Parent=root
+local pad=Instance.new("UIPadding")
+pad.PaddingLeft=UDim.new(0,16)
+pad.PaddingRight=UDim.new(0,16)
+pad.PaddingTop=UDim.new(0,16)
+pad.PaddingBottom=UDim.new(0,16)
+pad.Parent=root
 
-local list=Instance.new("UIListLayout")
-list.Padding=UDim.new(0,10)
-list.SortOrder=Enum.SortOrder.LayoutOrder
-list.Parent=root
+local layout=Instance.new("UIListLayout")
+layout.Padding=UDim.new(0,10)
+layout.SortOrder=Enum.SortOrder.LayoutOrder
+layout.Parent=root
 
 local function rounded(o)
 	local c=Instance.new("UICorner")
 	c.CornerRadius=UDim.new(0,6)
 	c.Parent=o
-
 	local s=Instance.new("UIStroke")
 	s.Color=BORDER
 	s.Thickness=1
@@ -103,24 +84,24 @@ local version=Instance.new("TextLabel")
 version.LayoutOrder=2
 version.Size=UDim2.new(1,0,0,20)
 version.BackgroundTransparency=1
-version.Text="PLUGIN v"..PLUGIN_VERSION.." • REAL KEYFRAMES"
+version.Text="v1.5.0 • CANONICAL KEYFRAMESEQUENCE"
 version.TextColor3=RED2
 version.TextSize=10
 version.Font=Enum.Font.GothamBold
 version.TextXAlignment=Enum.TextXAlignment.Left
 version.Parent=root
 
-local subtitle=Instance.new("TextLabel")
-subtitle.LayoutOrder=3
-subtitle.Size=UDim2.new(1,0,0,34)
-subtitle.BackgroundTransparency=1
-subtitle.Text="Imports real KeyframeSequence data, avatar appearance, and rig spacing."
-subtitle.TextColor3=MUTED
-subtitle.TextSize=11
-subtitle.Font=Enum.Font.Gotham
-subtitle.TextWrapped=true
-subtitle.TextXAlignment=Enum.TextXAlignment.Left
-subtitle.Parent=root
+local info=Instance.new("TextLabel")
+info.LayoutOrder=3
+info.Size=UDim2.new(1,0,0,36)
+info.BackgroundTransparency=1
+info.Text="Imports real KeyframeSequence data, avatar appearance, and multi-rig positions."
+info.TextColor3=MUTED
+info.TextSize=11
+info.Font=Enum.Font.Gotham
+info.TextWrapped=true
+info.TextXAlignment=Enum.TextXAlignment.Left
+info.Parent=root
 
 local codeBox=Instance.new("TextBox")
 codeBox.LayoutOrder=4
@@ -128,7 +109,6 @@ codeBox.Size=UDim2.new(1,0,0,46)
 codeBox.BackgroundColor3=INPUT
 codeBox.BorderSizePixel=0
 codeBox.PlaceholderText="IMPXXXXXXXX"
-codeBox.PlaceholderColor3=Color3.fromRGB(115,115,126)
 codeBox.Text=""
 codeBox.TextColor3=WHITE
 codeBox.TextSize=15
@@ -152,7 +132,7 @@ rounded(importButton)
 
 local statusPanel=Instance.new("Frame")
 statusPanel.LayoutOrder=6
-statusPanel.Size=UDim2.new(1,0,0,130)
+statusPanel.Size=UDim2.new(1,0,0,145)
 statusPanel.BackgroundColor3=PANEL
 statusPanel.BorderSizePixel=0
 statusPanel.Parent=root
@@ -162,7 +142,7 @@ local status=Instance.new("TextLabel")
 status.Size=UDim2.new(1,-20,1,-16)
 status.Position=UDim2.fromOffset(10,8)
 status.BackgroundTransparency=1
-status.Text="READY • Generate a new V5.0 IMP code."
+status.Text="READY • Generate a brand-new V5.2 IMP code."
 status.TextColor3=RED
 status.TextSize=11
 status.Font=Enum.Font.GothamBold
@@ -179,14 +159,14 @@ local function baseUrl()
 	return BACKEND_BASE_URL:gsub("/+$","")
 end
 
-local function parts(v)
-	local t={}
-	for n in tostring(v):gmatch("%d+") do table.insert(t,tonumber(n)) end
-	return t
+local function versionParts(v)
+	local out={}
+	for n in tostring(v):gmatch("%d+") do table.insert(out,tonumber(n)) end
+	return out
 end
 
-local function newer(required,current)
-	local a,b=parts(required),parts(current)
+local function requiredNewer(required,current)
+	local a,b=versionParts(required),versionParts(current)
 	for i=1,math.max(#a,#b) do
 		local x,y=a[i] or 0,b[i] or 0
 		if x~=y then return x>y end
@@ -195,27 +175,21 @@ local function newer(required,current)
 end
 
 local function sanitize(name)
-	return tostring(name or "Untitled")
-		:gsub('[%c/\\:*?"<>|]',"_")
-		:sub(1,60)
+	return tostring(name or "Untitled"):gsub('[%c/\\:*?"<>|]',"_"):sub(1,60)
 end
 
-local function cf(a)
+local function toCFrame(a)
 	if type(a)=="table" and #a>=12 then
 		return CFrame.new(table.unpack(a,1,12))
 	end
 	return CFrame.identity
 end
 
-local function color(value)
-	if type(value)=="table" and value.__type=="Color3" then
-		return Color3.new(
-			tonumber(value.r) or 0,
-			tonumber(value.g) or 0,
-			tonumber(value.b) or 0
-		)
+local function decodeColor(v)
+	if type(v)=="table" and v.__type=="Color3" then
+		return Color3.new(tonumber(v.r) or 0,tonumber(v.g) or 0,tonumber(v.b) or 0)
 	end
-	return value
+	return v
 end
 
 local function redeem(code)
@@ -225,13 +199,12 @@ local function redeem(code)
 	})
 
 	if not response.Success then
-		error("HTTP "..tostring(response.StatusCode).." while retrieving code.")
+		error("Relay HTTP "..tostring(response.StatusCode)..". The code may be expired.")
 	end
 
 	local decoded=HttpService:JSONDecode(response.Body)
-
-	if not decoded.ok or type(decoded.export)~="table" then
-		error(decoded.error or "Invalid relay response.")
+	if decoded.ok~=true or type(decoded.export)~="table" then
+		error(decoded.error or "Invalid relay payload.")
 	end
 
 	return decoded.export
@@ -245,129 +218,144 @@ local DESC_PROPS={
 	"JacketAccessory","SweaterAccessory","ShortsAccessory",
 	"LeftShoeAccessory","RightShoeAccessory","DressSkirtAccessory",
 	"TShirtAccessory","ShirtAccessory","PantsAccessory",
-	"BodyTypeScale","DepthScale","HeadScale","HeightScale",
-	"ProportionScale","WidthScale",
-	"HeadColor","TorsoColor","LeftArmColor","RightArmColor",
-	"LeftLegColor","RightLegColor",
+	"BodyTypeScale","DepthScale","HeadScale","HeightScale","ProportionScale","WidthScale",
+	"HeadColor","TorsoColor","LeftArmColor","RightArmColor","LeftLegColor","RightLegColor",
 }
 
-local function description(data)
+local function makeDescription(data)
 	local d=Instance.new("HumanoidDescription")
-	for _,p in ipairs(DESC_PROPS) do
-		if data and data[p]~=nil then
-			local v=color(data[p])
-			pcall(function() d[p]=v end)
+	for _,property in ipairs(DESC_PROPS) do
+		if data and data[property]~=nil then
+			local value=decodeColor(data[property])
+			pcall(function() d[property]=value end)
 		end
 	end
 	return d
 end
 
 local function createRig(info)
-	local rigType=info.RigType=="R6"
-		and Enum.HumanoidRigType.R6
-		or Enum.HumanoidRigType.R15
-
+	local rigType=info.RigType=="R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15
 	local rig
 
 	if type(info.HumanoidDescription)=="table" then
-		local d=description(info.HumanoidDescription)
-		local ok,result=pcall(
-			Players.CreateHumanoidModelFromDescription,
-			Players,d,rigType
-		)
+		local d=makeDescription(info.HumanoidDescription)
+		local ok,result=pcall(Players.CreateHumanoidModelFromDescription,Players,d,rigType)
 		d:Destroy()
 		if ok then rig=result end
 	end
 
 	if not rig and tonumber(info.SourceUserId) then
-		local ok,d=pcall(
-			Players.GetHumanoidDescriptionFromUserId,
-			Players,tonumber(info.SourceUserId)
-		)
-
+		local ok,d=pcall(Players.GetHumanoidDescriptionFromUserId,Players,tonumber(info.SourceUserId))
 		if ok and d then
-			local ok2,result=pcall(
-				Players.CreateHumanoidModelFromDescription,
-				Players,d,rigType
-			)
+			local ok2,result=pcall(Players.CreateHumanoidModelFromDescription,Players,d,rigType)
 			if ok2 then rig=result end
 		end
 	end
 
 	if not rig then
 		local d=Instance.new("HumanoidDescription")
-		local ok,result=pcall(
-			Players.CreateHumanoidModelFromDescription,
-			Players,d,rigType
-		)
+		local ok,result=pcall(Players.CreateHumanoidModelFromDescription,Players,d,rigType)
 		d:Destroy()
 		if ok then rig=result end
 	end
 
 	if not rig then return nil end
-
 	rig.Name=sanitize(info.DisplayName or info.Name or "Rig")
-	rig:PivotTo(cf(info.Pivot))
+	rig:PivotTo(toCFrame(info.Pivot))
 	return rig
 end
 
-local function poseFromData(data)
+local function enumPoseStyle(name)
+	local ok,value=pcall(function()
+		return Enum.PoseEasingStyle[name]
+	end)
+	return ok and value or Enum.PoseEasingStyle.Linear
+end
+
+local function enumPoseDirection(name)
+	local ok,value=pcall(function()
+		return Enum.PoseEasingDirection[name]
+	end)
+	return ok and value or Enum.PoseEasingDirection.InOut
+end
+
+local function buildPose(data)
 	local pose=Instance.new("Pose")
 	pose.Name=tostring(data.name or "Pose")
-	pose.CFrame=cf(data.cframe)
+	pose.CFrame=toCFrame(data.cframe)
 	pose.Weight=tonumber(data.weight) or 1
+	pose.EasingStyle=enumPoseStyle(data.easingStyle)
+	pose.EasingDirection=enumPoseDirection(data.easingDirection)
 
 	for _,childData in ipairs(data.children or {}) do
-		poseFromData(childData).Parent=pose
+		pose:AddSubPose(buildPose(childData))
 	end
 
 	return pose
 end
 
-local function sequenceFromData(data,fallbackName)
-	if type(data)~="table" then return nil,0 end
-	if type(data.keyframes)~="table" or #data.keyframes==0 then return nil,0 end
+local function enumPriority(name)
+	local ok,value=pcall(function()
+		return Enum.AnimationPriority[name]
+	end)
+	return ok and value or Enum.AnimationPriority.Action
+end
+
+local function buildSequence(data,fallbackName)
+	if type(data)~="table" or type(data.keyframes)~="table" then
+		return nil,0,0
+	end
 
 	local sequence=Instance.new("KeyframeSequence")
 	sequence.Name=sanitize(data.name or fallbackName or "Animation")
 	sequence.Loop=data.looped==true
+	sequence.Priority=enumPriority(data.priority)
 
-	local count=0
+	local keyframes=0
+	local poses=0
+
+	local function countPose(data)
+		poses+=1
+		for _,child in ipairs(data.children or {}) do countPose(child) end
+	end
 
 	for _,frameData in ipairs(data.keyframes) do
 		local keyframe=Instance.new("Keyframe")
 		keyframe.Time=tonumber(frameData.time) or 0
 		keyframe.Name=tostring(frameData.name or ("Frame_%.3f"):format(keyframe.Time))
 
-		local poseCount=0
-
 		for _,poseData in ipairs(frameData.poses or {}) do
-			poseFromData(poseData).Parent=keyframe
-			poseCount+=1
+			keyframe:AddPose(buildPose(poseData))
+			countPose(poseData)
 		end
 
-		if poseCount>0 then
-			keyframe.Parent=sequence
-			count+=1
+		for _,markerData in ipairs(frameData.markers or {}) do
+			local marker=Instance.new("KeyframeMarker")
+			marker.Name=tostring(markerData.name or "Marker")
+			marker.Value=markerData.value
+			keyframe:AddMarker(marker)
+		end
+
+		if #keyframe:GetChildren()>0 then
+			sequence:AddKeyframe(keyframe)
+			keyframes+=1
 		else
 			keyframe:Destroy()
 		end
 	end
 
-	if count==0 then
+	if keyframes==0 or poses==0 then
 		sequence:Destroy()
-		return nil,0
+		return nil,0,0
 	end
 
-	return sequence,count
+	return sequence,keyframes,poses
 end
 
 local function findSequenceData(payload,rigInfo)
 	local all=payload.keyframeSequences
 	if type(all)~="table" then return nil end
-
-	return all[rigInfo.Name]
-		or all[rigInfo.DisplayName]
+	return all[rigInfo.Name] or all[rigInfo.DisplayName]
 end
 
 local function importPayload(payload)
@@ -375,19 +363,12 @@ local function importPayload(payload)
 		error("Not an Impact Animator export.")
 	end
 
-	if newer(payload.requiredPluginVersion or "0.0.0",PLUGIN_VERSION) then
-		error(
-			"PLUGIN UPDATE REQUIRED\nExport requires v"
-			..tostring(payload.requiredPluginVersion)
-			.."\nInstalled: v"..PLUGIN_VERSION
-		)
+	if requiredNewer(payload.requiredPluginVersion or "0.0.0",PLUGIN_VERSION) then
+		error("PLUGIN UPDATE REQUIRED\nRequires v"..tostring(payload.requiredPluginVersion).."\nInstalled v"..PLUGIN_VERSION)
 	end
 
 	if type(payload.keyframeSequences)~="table" then
-		error(
-			"THIS EXPORT DOES NOT CONTAIN REAL KEYFRAMESEQUENCE DATA.\n\n"
-			.."Generate a BRAND-NEW code after installing the V5.0 game patch."
-		)
+		error("This code does not contain canonical V5.2 KeyframeSequence data. Generate a new code.")
 	end
 
 	ChangeHistoryService:SetWaypoint("Before Impact Animator Import")
@@ -404,39 +385,37 @@ local function importPayload(payload)
 	saves.Name="#animsaves"
 	saves.Parent=project
 
-	local rigCount,animationCount,keyframeCount=0,0,0
+	local rigCount,sequenceCount,keyframeCount,poseCount=0,0,0,0
 
 	for _,rigInfo in ipairs(payload.rigs or {}) do
 		local rig=createRig(rigInfo)
 
 		if rig then
 			rig.Parent=rigsFolder
-			rig:PivotTo(cf(rigInfo.Pivot))
+			rig:PivotTo(toCFrame(rigInfo.Pivot))
 			rigCount+=1
 
 			local data=findSequenceData(payload,rigInfo)
-			local sequence,count=sequenceFromData(
-				data,
-				(payload.projectName or "Animation").."_"..rig.Name
-			)
+			local sequence,k,p=buildSequence(data,(payload.projectName or "Animation").."_"..rig.Name)
 
 			if sequence then
 				sequence.Parent=saves
-				animationCount+=1
-				keyframeCount+=count
+				sequenceCount+=1
+				keyframeCount+=k
+				poseCount+=p
 			end
 		end
+	end
+
+	if sequenceCount==0 then
+		project:Destroy()
+		error("Avatar payload was valid, but no canonical KeyframeSequence contained usable poses.")
 	end
 
 	Selection:Set({project})
 	ChangeHistoryService:SetWaypoint("Impact Animator Import")
 
-	return {
-		folder=project,
-		rigs=rigCount,
-		animations=animationCount,
-		keyframes=keyframeCount,
-	}
+	return project,rigCount,sequenceCount,keyframeCount,poseCount
 end
 
 importButton.MouseButton1Click:Connect(function()
@@ -450,7 +429,7 @@ importButton.MouseButton1Click:Connect(function()
 
 	importButton.Active=false
 	importButton.Text="IMPORTING..."
-	status.Text="Retrieving real KeyframeSequence export..."
+	status.Text="Retrieving canonical animation..."
 	status.TextColor3=RED
 
 	local ok,payload=pcall(redeem,code)
@@ -463,31 +442,25 @@ importButton.MouseButton1Click:Connect(function()
 		return
 	end
 
-	local ok2,result=pcall(importPayload,payload)
+	local ok2,project,rigCount,sequenceCount,keyframeCount,poseCount=pcall(importPayload,payload)
 
 	if not ok2 then
-		status.Text="IMPORT ERROR\n\n"..tostring(result)
+		status.Text="IMPORT ERROR\n\n"..tostring(project)
 		status.TextColor3=RED2
 		importButton.Text="IMPORT"
 		importButton.Active=true
 		return
 	end
 
-	if result.animations==0 then
-		status.Text=
-			"AVATAR IMPORTED, BUT ZERO REAL KEYFRAMES WERE FOUND.\n\n"
-			.."Check the game Output for 'REAL KEYFRAME ->' before exporting."
-		status.TextColor3=RED2
-	else
-		status.Text=
-			"IMPORT COMPLETE\n\n"
-			..result.rigs.." rig(s)\n"
-			..result.animations.." KeyframeSequence(s)\n"
-			..result.keyframes.." REAL Keyframe(s)\n\n"
-			.."Workspace > "..result.folder.Name.." > #animsaves"
-		status.TextColor3=RED
-	end
+	status.Text=
+		"IMPORT COMPLETE\n\n"
+		..rigCount.." rig(s)\n"
+		..sequenceCount.." KeyframeSequence(s)\n"
+		..keyframeCount.." Keyframe(s)\n"
+		..poseCount.." Pose node(s)\n\n"
+		.."Workspace > "..project.Name.." > #animsaves"
 
+	status.TextColor3=RED
 	importButton.Text="IMPORT"
 	importButton.Active=true
 end)
