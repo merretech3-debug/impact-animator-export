@@ -1,163 +1,771 @@
-/**
- * Impact Animator Export Relay v1.1.0
- *
- * Changes from the first relay:
- * - Adds a homepage so opening the Render URL looks intentional.
- * - Codes remain reusable UNTIL their 10-minute expiration.
- *   This makes Studio testing much less frustrating.
- * - More descriptive 404 response.
- * - /health still shows activeCodes.
- *
- * Replace your old server.js with this file and redeploy Render.
- */
+--[[====================================================================
+IMPACT ANIMATOR STUDIO IMPORTER v1.3.0
+AVATAR + KEYFRAME REPAIR
+==========================================================================
 
-const express = require("express");
-const crypto = require("crypto");
+Backend is already set to:
+https://impact-animator-export.onrender.com
 
-const app = express();
+FIXES:
+✓ Rebuilds exported avatar from HumanoidDescription.
+✓ Handles R6 and R15.
+✓ Handles multiple historical keyframe schemas.
+✓ Handles nested tracks per rig.
+✓ Does NOT create an empty KeyframeSequence silently.
+✓ Reports number of actual keyframes imported.
+✓ Keeps rig pivots/spacing.
 
-const PORT = Number(process.env.PORT || 3000);
-const TTL_MS = 10 * 60 * 1000;
-const MAX_JSON_BYTES = 2 * 1024 * 1024;
+IMPORTANT:
+Use a BRAND-NEW code generated after installing the V4.6 game patch.
+====================================================================]]--
 
-app.use(express.json({ limit: MAX_JSON_BYTES }));
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local Selection = game:GetService("Selection")
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
 
-const exportsByCode = new Map();
+local PLUGIN_VERSION = "1.3.0"
+local BACKEND_BASE_URL = "https://impact-animator-export.onrender.com"
 
-function randomCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let suffix = "";
+local RED = Color3.fromRGB(205,28,40)
+local RED2 = Color3.fromRGB(239,39,55)
+local BG = Color3.fromRGB(17,17,20)
+local PANEL = Color3.fromRGB(25,25,30)
+local INPUT = Color3.fromRGB(34,34,40)
+local WHITE = Color3.fromRGB(244,244,247)
+local MUTED = Color3.fromRGB(165,165,176)
+local BORDER = Color3.fromRGB(58,58,68)
 
-  for (let i = 0; i < 8; i++) {
-    suffix += alphabet[crypto.randomInt(0, alphabet.length)];
-  }
+local toolbar = plugin:CreateToolbar("Impact Animator")
+local openButton = toolbar:CreateButton(
+	"Impact Animator Importer",
+	"Import an IMP animation code",
+	""
+)
 
-  return `IMP${suffix}`;
+local widget = plugin:CreateDockWidgetPluginGui(
+	"ImpactAnimatorImporterV130",
+	DockWidgetPluginGuiInfo.new(
+		Enum.InitialDockState.Float,
+		false,
+		false,
+		480,
+		360,
+		400,
+		300
+	)
+)
+
+widget.Title = "Impact Animator Importer"
+
+local root = Instance.new("Frame")
+root.Size = UDim2.fromScale(1,1)
+root.BackgroundColor3 = BG
+root.BorderSizePixel = 0
+root.Parent = widget
+
+local pad = Instance.new("UIPadding")
+pad.PaddingLeft = UDim.new(0,16)
+pad.PaddingRight = UDim.new(0,16)
+pad.PaddingTop = UDim.new(0,16)
+pad.PaddingBottom = UDim.new(0,16)
+pad.Parent = root
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0,10)
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = root
+
+local function rounded(x)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0,6)
+	c.Parent = x
+
+	local s = Instance.new("UIStroke")
+	s.Color = BORDER
+	s.Thickness = 1
+	s.Parent = x
+end
+
+local title = Instance.new("TextLabel")
+title.LayoutOrder = 1
+title.Size = UDim2.new(1,0,0,34)
+title.BackgroundTransparency = 1
+title.Text = "IMPACT ANIMATOR IMPORTER"
+title.TextColor3 = RED
+title.TextSize = 19
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = root
+
+local subtitle = Instance.new("TextLabel")
+subtitle.LayoutOrder = 2
+subtitle.Size = UDim2.new(1,0,0,32)
+subtitle.BackgroundTransparency = 1
+subtitle.Text = "Imports avatar appearance + animation keyframes. Codes expire after 10 minutes."
+subtitle.TextColor3 = MUTED
+subtitle.TextSize = 11
+subtitle.Font = Enum.Font.Gotham
+subtitle.TextWrapped = true
+subtitle.TextXAlignment = Enum.TextXAlignment.Left
+subtitle.Parent = root
+
+local codeBox = Instance.new("TextBox")
+codeBox.LayoutOrder = 3
+codeBox.Size = UDim2.new(1,0,0,46)
+codeBox.BackgroundColor3 = INPUT
+codeBox.BorderSizePixel = 0
+codeBox.PlaceholderText = "IMPXXXXXXXX"
+codeBox.PlaceholderColor3 = Color3.fromRGB(115,115,126)
+codeBox.Text = ""
+codeBox.TextColor3 = WHITE
+codeBox.TextSize = 15
+codeBox.Font = Enum.Font.Code
+codeBox.ClearTextOnFocus = false
+codeBox.TextXAlignment = Enum.TextXAlignment.Center
+codeBox.Parent = root
+rounded(codeBox)
+
+local importButton = Instance.new("TextButton")
+importButton.LayoutOrder = 4
+importButton.Size = UDim2.new(1,0,0,44)
+importButton.BackgroundColor3 = RED
+importButton.BorderSizePixel = 0
+importButton.Text = "IMPORT"
+importButton.TextColor3 = WHITE
+importButton.TextSize = 14
+importButton.Font = Enum.Font.GothamBold
+importButton.Parent = root
+rounded(importButton)
+
+local statusPanel = Instance.new("Frame")
+statusPanel.LayoutOrder = 5
+statusPanel.Size = UDim2.new(1,0,0,120)
+statusPanel.BackgroundColor3 = PANEL
+statusPanel.BorderSizePixel = 0
+statusPanel.Parent = root
+rounded(statusPanel)
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1,-20,1,-16)
+status.Position = UDim2.fromOffset(10,8)
+status.BackgroundTransparency = 1
+status.Text = "READY"
+status.TextColor3 = RED
+status.TextSize = 11
+status.Font = Enum.Font.GothamBold
+status.TextWrapped = true
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextYAlignment = Enum.TextYAlignment.Top
+status.Parent = statusPanel
+
+openButton.Click:Connect(function()
+	widget.Enabled = not widget.Enabled
+end)
+
+local function baseUrl()
+	return BACKEND_BASE_URL:gsub("/+$","")
+end
+
+local function versionParts(v)
+	local result = {}
+	for n in tostring(v):gmatch("%d+") do
+		table.insert(result,tonumber(n))
+	end
+	return result
+end
+
+local function newer(required,current)
+	local a,b = versionParts(required),versionParts(current)
+
+	for i=1,math.max(#a,#b) do
+		local av,bv = a[i] or 0,b[i] or 0
+
+		if av ~= bv then
+			return av > bv
+		end
+	end
+
+	return false
+end
+
+local function decodeSpecial(value)
+	if type(value) ~= "table" then
+		return value
+	end
+
+	if value.__type == "CFrame" then
+		local a = value.components
+
+		if type(a) == "table" and #a >= 12 then
+			return CFrame.new(table.unpack(a,1,12))
+		end
+
+	elseif value.__type == "Color3" then
+		return Color3.new(
+			tonumber(value.r) or 0,
+			tonumber(value.g) or 0,
+			tonumber(value.b) or 0
+		)
+	end
+
+	return value
+end
+
+local function arrayToCFrame(value)
+	if typeof(value) == "CFrame" then
+		return value
+	end
+
+	if type(value) ~= "table" then
+		return CFrame.identity
+	end
+
+	if value.__type == "CFrame" then
+		return decodeSpecial(value)
+	end
+
+	if value.components and #value.components >= 12 then
+		return CFrame.new(table.unpack(value.components,1,12))
+	end
+
+	if #value >= 12 then
+		return CFrame.new(table.unpack(value,1,12))
+	end
+
+	-- common serialized position + euler schema
+	local px =
+		tonumber(value.x or value.X or value.px or value.PX)
+	local py =
+		tonumber(value.y or value.Y or value.py or value.PY)
+	local pz =
+		tonumber(value.z or value.Z or value.pz or value.PZ)
+
+	if px and py and pz then
+		local rx = tonumber(value.rx or value.RX or 0) or 0
+		local ry = tonumber(value.ry or value.RY or 0) or 0
+		local rz = tonumber(value.rz or value.RZ or 0) or 0
+
+		return CFrame.new(px,py,pz)
+			* CFrame.Angles(
+				math.rad(rx),
+				math.rad(ry),
+				math.rad(rz)
+			)
+	end
+
+	return CFrame.identity
+end
+
+local function sanitize(name)
+	return tostring(name or "Untitled")
+		:gsub('[%c/\\:*?"<>|]',"_")
+		:sub(1,60)
+end
+
+local function redeem(code)
+	local response = HttpService:RequestAsync({
+		Url =
+			baseUrl()
+			.. "/api/impact-animator/export/"
+			.. HttpService:UrlEncode(code),
+
+		Method = "GET",
+	})
+
+	if not response.Success then
+		error(
+			"HTTP "
+			.. tostring(response.StatusCode)
+			.. " while redeeming code."
+		)
+	end
+
+	local decoded = HttpService:JSONDecode(response.Body)
+
+	if not decoded.ok or type(decoded.export) ~= "table" then
+		error(decoded.error or "Invalid relay response.")
+	end
+
+	return decoded.export
+end
+
+local DESCRIPTION_PROPERTIES = {
+	"Shirt","Pants","GraphicTShirt",
+	"Face","Head","Torso","LeftArm","RightArm","LeftLeg","RightLeg",
+	"BackAccessory","FaceAccessory","FrontAccessory","HairAccessory",
+	"HatAccessory","NeckAccessory","ShouldersAccessory","WaistAccessory",
+	"JacketAccessory","SweaterAccessory","ShortsAccessory",
+	"LeftShoeAccessory","RightShoeAccessory","DressSkirtAccessory",
+	"TShirtAccessory","ShirtAccessory","PantsAccessory",
+	"BodyTypeScale","DepthScale","HeadScale","HeightScale",
+	"ProportionScale","WidthScale",
+	"HeadColor","TorsoColor","LeftArmColor","RightArmColor",
+	"LeftLegColor","RightLegColor",
 }
 
-function uniqueCode() {
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const code = randomCode();
+local function buildDescription(serialized)
+	local desc = Instance.new("HumanoidDescription")
 
-    if (!exportsByCode.has(code)) {
-      return code;
-    }
-  }
+	if type(serialized) ~= "table" then
+		return desc
+	end
 
-  throw new Error("Unable to create a unique IMP code.");
-}
+	for _, property in ipairs(DESCRIPTION_PROPERTIES) do
+		local value = serialized[property]
 
-function cleanupExpired() {
-  const now = Date.now();
+		if value ~= nil then
+			value = decodeSpecial(value)
 
-  for (const [code, entry] of exportsByCode) {
-    if (entry.expiresAtMs <= now) {
-      exportsByCode.delete(code);
-    }
-  }
-}
+			pcall(function()
+				desc[property] = value
+			end)
+		end
+	end
 
-setInterval(cleanupExpired, 30_000).unref();
+	return desc
+end
 
-app.get("/", (_req, res) => {
-  res
-    .status(200)
-    .type("text/plain")
-    .send(
-      "Impact Animator Export Relay is online.\n" +
-      "Use /health to view relay status."
-    );
-});
+local function createRig(info)
+	local rigType =
+		info.RigType == "R6"
+		and Enum.HumanoidRigType.R6
+		or Enum.HumanoidRigType.R15
 
-app.get("/health", (_req, res) => {
-  cleanupExpired();
+	local rig
+	local serializedDescription =
+		info.HumanoidDescription
 
-  res.json({
-    ok: true,
-    service: "impact-animator-export",
-    version: "1.1.0",
-    activeCodes: exportsByCode.size,
-  });
-});
+	-- Prefer the exact exported applied description.
+	if type(serializedDescription) == "table" then
+		local desc = buildDescription(serializedDescription)
 
-app.post("/api/impact-animator/export", (req, res) => {
-  cleanupExpired();
+		local ok,result = pcall(
+			Players.CreateHumanoidModelFromDescription,
+			Players,
+			desc,
+			rigType
+		)
 
-  const payload = req.body;
+		desc:Destroy()
 
-  if (!payload || payload.schema !== "ImpactAnimatorExport") {
-    return res.status(400).json({
-      ok: false,
-      error: "INVALID_EXPORT_PAYLOAD",
-    });
-  }
+		if ok then
+			rig = result
+		end
+	end
 
-  const code = uniqueCode();
-  const createdAtMs = Date.now();
-  const expiresAtMs = createdAtMs + TTL_MS;
+	-- Fallback to SourceUserId for old exports.
+	if not rig and tonumber(info.SourceUserId) then
+		local okDesc,desc = pcall(
+			Players.GetHumanoidDescriptionFromUserId,
+			Players,
+			tonumber(info.SourceUserId)
+		)
 
-  const storedPayload = {
-    ...payload,
-    code,
-    createdAt: Math.floor(createdAtMs / 1000),
-    expiresAt: Math.floor(expiresAtMs / 1000),
-  };
+		if okDesc and desc then
+			local okRig,result = pcall(
+				Players.CreateHumanoidModelFromDescription,
+				Players,
+				desc,
+				rigType
+			)
 
-  exportsByCode.set(code, {
-    payload: storedPayload,
-    expiresAtMs,
-  });
+			if okRig then
+				rig = result
+			end
+		end
+	end
 
-  console.log(
-    `[Impact Animator] Created ${code} ` +
-    `(active=${exportsByCode.size})`
-  );
+	if not rig then
+		local desc = Instance.new("HumanoidDescription")
 
-  return res.json({
-    ok: true,
-    code,
-    expiresIn: 600,
-    expiresAt: Math.floor(expiresAtMs / 1000),
-  });
-});
+		local ok,result = pcall(
+			Players.CreateHumanoidModelFromDescription,
+			Players,
+			desc,
+			rigType
+		)
 
-app.get("/api/impact-animator/export/:code", (req, res) => {
-  cleanupExpired();
+		desc:Destroy()
 
-  const code = String(req.params.code || "")
-    .trim()
-    .toUpperCase();
+		if ok then
+			rig = result
+		end
+	end
 
-  if (!/^IMP[A-Z0-9]{8}$/.test(code)) {
-    return res.status(400).json({
-      ok: false,
-      error: "INVALID_CODE_FORMAT",
-      message: "Impact Animator codes use IMP followed by 8 characters.",
-    });
-  }
+	if not rig then
+		return nil
+	end
 
-  const entry = exportsByCode.get(code);
+	rig.Name =
+		sanitize(
+			info.DisplayName
+			or info.Name
+			or "Rig"
+		)
 
-  if (!entry) {
-    return res.status(404).json({
-      ok: false,
-      error: "CODE_NOT_FOUND_OR_EXPIRED",
-      message:
-        "This code is not on this relay. It may have expired, " +
-        "the relay may have restarted, or the game may have generated " +
-        "the code using an older exporter.",
-    });
-  }
+	rig:PivotTo(
+		arrayToCFrame(info.Pivot)
+	)
 
-  return res.json({
-    ok: true,
-    expiresAt: Math.floor(entry.expiresAtMs / 1000),
-    export: entry.payload,
-  });
-});
+	return rig
+end
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `[Impact Animator Export Relay v1.1.0] listening on port ${PORT}`
-  );
-});
+local function jointChildPart(joint)
+	if joint:IsA("Motor6D") then
+		return joint.Part1
+	end
+
+	if joint:IsA("AnimationConstraint") then
+		local a = joint.Attachment1
+		return a and a.Parent or nil
+	end
+end
+
+local function jointMap(rig)
+	local map = {}
+
+	for _, object in ipairs(rig:GetDescendants()) do
+		if object:IsA("Motor6D")
+			or object:IsA("AnimationConstraint")
+		then
+			map[object.Name] = object
+
+			local child = jointChildPart(object)
+
+			if child then
+				-- Also map by limb name because older animator builds
+				-- sometimes used limb names as track keys.
+				map[child.Name] = object
+			end
+		end
+	end
+
+	return map
+end
+
+local function frameTime(frame, key)
+	if type(frame) ~= "table" then
+		return tonumber(key)
+	end
+
+	return tonumber(
+		frame.t
+		or frame.time
+		or frame.Time
+		or frame.frame
+		or frame.Frame
+		or key
+	)
+end
+
+local function frameTransform(frame)
+	if type(frame) ~= "table" then
+		return CFrame.identity
+	end
+
+	local value =
+		frame.transform
+		or frame.Transform
+		or frame.cframe
+		or frame.CFrame
+		or frame.value
+		or frame.Value
+		or frame.cf
+		or frame.CF
+
+	return arrayToCFrame(value)
+end
+
+local function normalizeTrack(rawTrack)
+	local frames = {}
+
+	if type(rawTrack) ~= "table" then
+		return frames
+	end
+
+	for key,frame in pairs(rawTrack) do
+		if type(frame) == "table" then
+			local t = frameTime(frame,key)
+
+			if t then
+				table.insert(frames,{
+					t = t,
+					transform = frameTransform(frame),
+				})
+			end
+		end
+	end
+
+	table.sort(frames,function(a,b)
+		return a.t < b.t
+	end)
+
+	return frames
+end
+
+local function tracksForRig(allTracks, rigInfo)
+	if type(allTracks) ~= "table" then
+		return {}
+	end
+
+	-- Newer/multi-rig schemas.
+	local names = {
+		rigInfo.Name,
+		rigInfo.DisplayName,
+	}
+
+	for _, name in ipairs(names) do
+		if name and type(allTracks[name]) == "table" then
+			return allTracks[name]
+		end
+	end
+
+	-- Flat legacy schema.
+	return allTracks
+end
+
+local function buildSequence(rig, allTracks, rigInfo, projectName)
+	local sequence = Instance.new("KeyframeSequence")
+	sequence.Name = sanitize(projectName .. "_" .. rig.Name)
+
+	local sourceTracks =
+		tracksForRig(allTracks,rigInfo)
+
+	local joints = jointMap(rig)
+	local normalized = {}
+	local times = {}
+
+	for trackName,rawTrack in pairs(sourceTracks) do
+		if type(rawTrack) == "table"
+			and joints[trackName]
+		then
+			local frames =
+				normalizeTrack(rawTrack)
+
+			if #frames > 0 then
+				normalized[trackName] =
+					frames
+
+				for _,frame in ipairs(frames) do
+					times[frame.t] = true
+				end
+			end
+		end
+	end
+
+	local orderedTimes = {}
+
+	for t in pairs(times) do
+		table.insert(orderedTimes,t)
+	end
+
+	table.sort(orderedTimes)
+
+	if #orderedTimes == 0 then
+		sequence:Destroy()
+		return nil,0
+	end
+
+	local function frameAtOrBefore(frames,time)
+		local chosen = frames[1]
+
+		for _,frame in ipairs(frames) do
+			if frame.t <= time then
+				chosen = frame
+			else
+				break
+			end
+		end
+
+		return chosen
+	end
+
+	local keyframeCount = 0
+
+	for _,time in ipairs(orderedTimes) do
+		local keyframe = Instance.new("Keyframe")
+		keyframe.Time = time
+		keyframe.Name = ("Frame_%.3f"):format(time)
+
+		local posesAdded = 0
+
+		for trackName,frames in pairs(normalized) do
+			local joint = joints[trackName]
+
+			if joint then
+				local child = jointChildPart(joint)
+				local frame = frameAtOrBefore(frames,time)
+
+				if child and frame then
+					local pose = Instance.new("Pose")
+					pose.Name = child.Name
+					pose.CFrame = frame.transform
+					pose.Weight = 1
+					pose.Parent = keyframe
+					posesAdded += 1
+				end
+			end
+		end
+
+		if posesAdded > 0 then
+			keyframe.Parent = sequence
+			keyframeCount += 1
+		else
+			keyframe:Destroy()
+		end
+	end
+
+	if keyframeCount == 0 then
+		sequence:Destroy()
+		return nil,0
+	end
+
+	return sequence,keyframeCount
+end
+
+local function importPayload(payload)
+	if payload.schema ~= "ImpactAnimatorExport" then
+		error("Not an Impact Animator export.")
+	end
+
+	if newer(
+		payload.requiredPluginVersion or "0.0.0",
+		PLUGIN_VERSION
+	) then
+		error(
+			"PLUGIN UPDATE REQUIRED\n"
+			.. tostring(payload.requiredPluginVersion)
+		)
+	end
+
+	ChangeHistoryService:SetWaypoint(
+		"Before Impact Animator Import"
+	)
+
+	local project = Instance.new("Folder")
+	project.Name = sanitize(
+		payload.projectName or "Impact Animation"
+	)
+	project.Parent = workspace
+
+	local rigsFolder = Instance.new("Folder")
+	rigsFolder.Name = "Rigs"
+	rigsFolder.Parent = project
+
+	local savesFolder = Instance.new("Folder")
+	savesFolder.Name = "#animsaves"
+	savesFolder.Parent = project
+
+	local rigCount = 0
+	local sequenceCount = 0
+	local totalKeyframes = 0
+
+	for _,rigInfo in ipairs(payload.rigs or {}) do
+		local rig = createRig(rigInfo)
+
+		if rig then
+			rig.Parent = rigsFolder
+			rig:PivotTo(
+				arrayToCFrame(rigInfo.Pivot)
+			)
+
+			rigCount += 1
+
+			local sequence,keyframes =
+				buildSequence(
+					rig,
+					payload.tracks or {},
+					rigInfo,
+					payload.projectName
+						or "Animation"
+				)
+
+			if sequence then
+				sequence.Parent = savesFolder
+				sequenceCount += 1
+				totalKeyframes += keyframes
+			end
+		end
+	end
+
+	Selection:Set({project})
+
+	ChangeHistoryService:SetWaypoint(
+		"Impact Animator Import"
+	)
+
+	return {
+		project = project,
+		rigCount = rigCount,
+		sequenceCount = sequenceCount,
+		totalKeyframes = totalKeyframes,
+	}
+end
+
+importButton.MouseButton1Click:Connect(function()
+	local code =
+		codeBox.Text:
+			upper():
+			gsub("%s","")
+
+	if not code:match("^IMP[A-Z0-9]+$") then
+		status.Text =
+			"INVALID CODE\nImpact Animator codes begin with IMP."
+		status.TextColor3 = RED2
+		return
+	end
+
+	importButton.Active = false
+	importButton.Text = "IMPORTING..."
+	status.Text = "Fetching export..."
+	status.TextColor3 = RED
+
+	local okRedeem,payload =
+		pcall(redeem,code)
+
+	if not okRedeem then
+		status.Text =
+			"IMPORT FAILED\n"
+			.. tostring(payload)
+		status.TextColor3 = RED2
+		importButton.Text = "IMPORT"
+		importButton.Active = true
+		return
+	end
+
+	local okImport,result =
+		pcall(importPayload,payload)
+
+	if not okImport then
+		status.Text =
+			"IMPORT ERROR\n"
+			.. tostring(result)
+		status.TextColor3 = RED2
+		importButton.Text = "IMPORT"
+		importButton.Active = true
+		return
+	end
+
+	if result.sequenceCount == 0 then
+		status.Text =
+			"RIG IMPORTED, BUT NO USABLE ANIMATION TRACKS WERE IN THIS EXPORT.\n\n"
+			.. "Generate a NEW code after the V4.6 exporter patch."
+		status.TextColor3 = RED2
+	else
+		status.Text =
+			"IMPORT COMPLETE\n\n"
+			.. tostring(result.rigCount)
+			.. " rig(s)\n"
+			.. tostring(result.sequenceCount)
+			.. " animation save(s)\n"
+			.. tostring(result.totalKeyframes)
+			.. " keyframe(s)\n\nWorkspace > "
+			.. result.project.Name
+			.. " > #animsaves"
+		status.TextColor3 = RED
+	end
+
+	importButton.Text = "IMPORT"
+	importButton.Active = true
+end)
