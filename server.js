@@ -1,368 +1,273 @@
-local HttpService=game:GetService("HttpService")
-local Players=game:GetService("Players")
-local Selection=game:GetService("Selection")
-local ChangeHistoryService=game:GetService("ChangeHistoryService")
+/**
+ * Impact Animator Export Relay v2.0.0
+ *
+ * GitHub + Render deployment target.
+ *
+ * Stores short-lived canonical ImpactAnimatorExport payloads in memory.
+ * Codes expire after 10 minutes.
+ *
+ * NOTE:
+ * In-memory codes disappear if the Render process restarts/redeploys.
+ * This is intentional for the first stable relay pass.
+ */
 
-local VERSION="1.6.1"
-local BASE="https://impact-animator-export.onrender.com"
+const express = require("express");
+const crypto = require("crypto");
 
-local toolbar=plugin:CreateToolbar("Impact Animator")
-local buttonOpen=toolbar:CreateButton("Impact Animator","Import an IMP animation code","")
+const app = express();
 
-local widget=plugin:CreateDockWidgetPluginGui(
-	"ImpactAnimatorImporterV161",
-	DockWidgetPluginGuiInfo.new(Enum.InitialDockState.Float,false,false,500,360,410,300)
-)
-widget.Title="Impact Animator Importer"
+const PORT = Number(process.env.PORT || 3000);
+const SERVICE_VERSION = "2.0.0";
+const TTL_MS = 10 * 60 * 1000;
+const MAX_JSON_BYTES = 4 * 1024 * 1024;
+const MAX_ACTIVE_CODES = 5000;
+const MIN_SCHEMA_VERSION = 7;
 
-local root=Instance.new("Frame")
-root.Size=UDim2.fromScale(1,1)
-root.BackgroundColor3=Color3.fromRGB(17,17,20)
-root.BorderSizePixel=0
-root.Parent=widget
+app.disable("x-powered-by");
+app.use(express.json({ limit: MAX_JSON_BYTES }));
 
-local padding=Instance.new("UIPadding")
-padding.PaddingLeft=UDim.new(0,16)
-padding.PaddingRight=UDim.new(0,16)
-padding.PaddingTop=UDim.new(0,16)
-padding.PaddingBottom=UDim.new(0,16)
-padding.Parent=root
+const exportsByCode = new Map();
 
-local layout=Instance.new("UIListLayout")
-layout.Padding=UDim.new(0,10)
-layout.Parent=root
+function randomCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let suffix = "";
 
-local function corner(o,r)
-	local c=Instance.new("UICorner")
-	c.CornerRadius=UDim.new(0,r or 7)
-	c.Parent=o
-end
+  for (let index = 0; index < 8; index += 1) {
+    suffix += alphabet[crypto.randomInt(0, alphabet.length)];
+  }
 
-local font=Font.new("rbxasset://fonts/families/TitilliumWeb.json",Enum.FontWeight.Bold,Enum.FontStyle.Normal)
-
-local title=Instance.new("TextLabel")
-title.Size=UDim2.new(1,0,0,32)
-title.BackgroundTransparency=1
-title.Text="IMPACT ANIMATOR IMPORTER"
-title.TextColor3=Color3.fromRGB(232,35,50)
-title.TextSize=18
-title.TextXAlignment=Enum.TextXAlignment.Left
-title.FontFace=font
-title.Parent=root
-
-local version=Instance.new("TextLabel")
-version.Size=UDim2.new(1,0,0,20)
-version.BackgroundTransparency=1
-version.Text="v"..VERSION.." • ANIMSAVES • MULTI-RIG"
-version.TextColor3=Color3.fromRGB(232,35,50)
-version.TextSize=10
-version.TextXAlignment=Enum.TextXAlignment.Left
-version.FontFace=font
-version.Parent=root
-
-local codeBox=Instance.new("TextBox")
-codeBox.Size=UDim2.new(1,0,0,46)
-codeBox.BackgroundColor3=Color3.fromRGB(34,34,40)
-codeBox.BorderSizePixel=0
-codeBox.PlaceholderText="IMPXXXXXXXX"
-codeBox.Text=""
-codeBox.TextColor3=Color3.new(1,1,1)
-codeBox.TextSize=15
-codeBox.Font=Enum.Font.Code
-codeBox.ClearTextOnFocus=false
-codeBox.TextXAlignment=Enum.TextXAlignment.Center
-codeBox.Parent=root
-corner(codeBox)
-
-local importButton=Instance.new("TextButton")
-importButton.Size=UDim2.new(1,0,0,44)
-importButton.BackgroundColor3=Color3.fromRGB(205,28,40)
-importButton.BorderSizePixel=0
-importButton.Text="IMPORT"
-importButton.TextColor3=Color3.new(1,1,1)
-importButton.TextSize=14
-importButton.FontFace=font
-importButton.Parent=root
-corner(importButton)
-
-local status=Instance.new("TextLabel")
-status.Size=UDim2.new(1,0,0,140)
-status.BackgroundColor3=Color3.fromRGB(25,25,30)
-status.BorderSizePixel=0
-status.Text="READY"
-status.TextColor3=Color3.fromRGB(232,35,50)
-status.TextSize=11
-status.TextWrapped=true
-status.TextXAlignment=Enum.TextXAlignment.Left
-status.TextYAlignment=Enum.TextYAlignment.Top
-status.FontFace=font
-status.Parent=root
-corner(status)
-
-buttonOpen.Click:Connect(function()
-	widget.Enabled=not widget.Enabled
-end)
-
-local function cf(data)
-	if type(data)=="table" and #data>=12 then
-		return CFrame.new(table.unpack(data,1,12))
-	end
-	return CFrame.identity
-end
-
-local function color(data)
-	if typeof(data)=="Color3" then return data end
-	if type(data)=="table" then
-		if data.r then return Color3.new(tonumber(data.r) or 0,tonumber(data.g) or 0,tonumber(data.b) or 0) end
-		if #data>=3 then return Color3.new(tonumber(data[1]) or 0,tonumber(data[2]) or 0,tonumber(data[3]) or 0) end
-	end
-	return data
-end
-
-local function clean(v)
-	return tostring(v or "Untitled"):gsub('[%c/\\:*?"<>|]',"_"):sub(1,70)
-end
-
-local fields={
-	"Shirt","Pants","GraphicTShirt","Face","Head","Torso","LeftArm","RightArm","LeftLeg","RightLeg",
-	"BackAccessory","FaceAccessory","FrontAccessory","HairAccessory","HatAccessory","NeckAccessory","ShouldersAccessory","WaistAccessory",
-	"JacketAccessory","SweaterAccessory","ShortsAccessory","LeftShoeAccessory","RightShoeAccessory","DressSkirtAccessory",
-	"TShirtAccessory","ShirtAccessory","PantsAccessory",
-	"BodyTypeScale","DepthScale","HeadScale","HeightScale","ProportionScale","WidthScale",
-	"HeadColor","TorsoColor","LeftArmColor","RightArmColor","LeftLegColor","RightLegColor",
+  return `IMP${suffix}`;
 }
 
-local function buildDescription(data)
-	local d=Instance.new("HumanoidDescription")
-	for _,name in ipairs(fields) do
-		local v=data and data[name]
-		if v~=nil then
-			pcall(function() d[name]=color(v) end)
-		end
-	end
-	return d
-end
+function uniqueCode() {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    const code = randomCode();
 
-local function rigFromData(data)
-	local rigType=data.RigType=="R6" and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15
-	local rig
+    if (!exportsByCode.has(code)) {
+      return code;
+    }
+  }
 
-	local appearance=data.HumanoidDescription or data.Appearance or data.Description
-	if type(appearance)=="table" then
-		local desc=buildDescription(appearance)
-		local ok,result=pcall(function()
-			return Players:CreateHumanoidModelFromDescription(desc,rigType)
-		end)
-		desc:Destroy()
-		if ok then rig=result end
-	end
+  throw new Error("Unable to allocate a unique IMP code.");
+}
 
-	if not rig and tonumber(data.SourceUserId or data.UserId) then
-		local ok,desc=pcall(function()
-			return Players:GetHumanoidDescriptionFromUserId(tonumber(data.SourceUserId or data.UserId))
-		end)
-		if ok and desc then
-			local ok2,result=pcall(function()
-				return Players:CreateHumanoidModelFromDescription(desc,rigType)
-			end)
-			if ok2 then rig=result end
-		end
-	end
+function cleanupExpired() {
+  const now = Date.now();
 
-	if not rig then
-		local desc=Instance.new("HumanoidDescription")
-		local ok,result=pcall(function()
-			return Players:CreateHumanoidModelFromDescription(desc,rigType)
-		end)
-		desc:Destroy()
-		if ok then rig=result end
-	end
+  for (const [code, entry] of exportsByCode) {
+    if (entry.expiresAtMs <= now) {
+      exportsByCode.delete(code);
+    }
+  }
+}
 
-	if rig then
-		rig.Name=clean(data.DisplayName or data.Name or "Rig")
-		rig:PivotTo(cf(data.Pivot or data.CFrame or data.Position))
-	end
+function evictOldestIfNeeded() {
+  cleanupExpired();
 
-	return rig
-end
+  while (exportsByCode.size >= MAX_ACTIVE_CODES) {
+    const first = exportsByCode.keys().next();
 
-local function buildPose(data)
-	local p=Instance.new("Pose")
-	p.Name=tostring(data.name or data.Name or "Pose")
-	p.CFrame=cf(data.cframe or data.CFrame)
-	p.Weight=tonumber(data.weight or data.Weight) or 1
+    if (first.done) {
+      break;
+    }
 
-	local style=data.easingStyle or data.EasingStyle
-	local direction=data.easingDirection or data.EasingDirection
-	if style then pcall(function() p.EasingStyle=Enum.PoseEasingStyle[style] end) end
-	if direction then pcall(function() p.EasingDirection=Enum.PoseEasingDirection[direction] end) end
+    exportsByCode.delete(first.value);
+  }
+}
 
-	for _,child in ipairs(data.children or data.Children or {}) do
-		p:AddSubPose(buildPose(child))
-	end
+function validPayload(payload) {
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, error: "PAYLOAD_REQUIRED" };
+  }
 
-	return p
-end
+  if (payload.schema !== "ImpactAnimatorExport") {
+    return { ok: false, error: "INVALID_EXPORT_SCHEMA" };
+  }
 
-local function buildSequence(data,name)
-	if type(data)~="table" then return nil,0 end
-	local frames=data.keyframes or data.Keyframes
-	if type(frames)~="table" then return nil,0 end
+  const schemaVersion = Number(payload.schemaVersion || 0);
 
-	local seq=Instance.new("KeyframeSequence")
-	seq.Name=clean(data.name or data.Name or name or "Animation")
-	seq.Loop=data.looped==true or data.Loop==true
+  if (!Number.isFinite(schemaVersion) || schemaVersion < MIN_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: "EXPORT_SCHEMA_TOO_OLD",
+      minimumSchemaVersion: MIN_SCHEMA_VERSION,
+    };
+  }
 
-	local priority=data.priority or data.Priority
-	if priority then pcall(function() seq.Priority=Enum.AnimationPriority[priority] end) end
+  if (
+    !payload.keyframeSequences ||
+    typeof payload.keyframeSequences !== "object"
+  ) {
+    return { ok: false, error: "KEYFRAMESEQUENCES_REQUIRED" };
+  }
 
-	local count=0
-	for _,frame in ipairs(frames) do
-		local poses=frame.poses or frame.Poses or {}
-		if #poses>0 then
-			local k=Instance.new("Keyframe")
-			k.Name=tostring(frame.name or frame.Name or ("Frame_%.3f"):format(tonumber(frame.time or frame.Time) or 0))
-			k.Time=tonumber(frame.time or frame.Time) or 0
+  const sequences = Object.values(payload.keyframeSequences);
+  const keyframeCount = sequences.reduce((total, sequence) => {
+    if (!sequence || !Array.isArray(sequence.keyframes)) {
+      return total;
+    }
 
-			for _,poseData in ipairs(poses) do
-				k:AddPose(buildPose(poseData))
-			end
+    return total + sequence.keyframes.length;
+  }, 0);
 
-			for _,markerData in ipairs(frame.markers or frame.Markers or {}) do
-				local marker=Instance.new("KeyframeMarker")
-				marker.Name=tostring(markerData.name or markerData.Name or "Marker")
-				marker.Value=markerData.value or markerData.Value
-				k:AddMarker(marker)
-			end
+  if (sequences.length === 0 || keyframeCount === 0) {
+    return { ok: false, error: "ZERO_KEYFRAMES" };
+  }
 
-			seq:AddKeyframe(k)
-			count+=1
-		end
-	end
+  return {
+    ok: true,
+    schemaVersion,
+    sequenceCount: sequences.length,
+    keyframeCount,
+  };
+}
 
-	if count==0 then
-		seq:Destroy()
-		return nil,0
-	end
+setInterval(cleanupExpired, 30_000).unref();
 
-	return seq,count
-end
+app.use((req, res, next) => {
+  res.setHeader("X-Impact-Animator-Relay-Version", SERVICE_VERSION);
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
 
-local function animContainer(rig)
-	local existing=rig:FindFirstChild("AnimSaves")
-	if existing then return existing end
+app.get("/", (_req, res) => {
+  res
+    .status(200)
+    .type("text/plain")
+    .send(
+      [
+        `Impact Animator Export Relay v${SERVICE_VERSION}`,
+        "Status: online",
+        "Health: /health",
+        "Export POST: /api/impact-animator/export",
+        "Export GET: /api/impact-animator/export/:code",
+      ].join("\n")
+    );
+});
 
-	local value=Instance.new("ObjectValue")
-	value.Name="AnimSaves"
-	value.Parent=rig
-	return value
-end
+app.get("/health", (_req, res) => {
+  cleanupExpired();
 
-local function fetch(code)
-	local endpoints={
-		BASE.."/api/impact-animator/export/"..HttpService:UrlEncode(code),
-		BASE.."/api/export/"..HttpService:UrlEncode(code),
-		BASE.."/export/"..HttpService:UrlEncode(code),
-	}
+  res.json({
+    ok: true,
+    service: "impact-animator-export",
+    version: SERVICE_VERSION,
+    minimumSchemaVersion: MIN_SCHEMA_VERSION,
+    ttlSeconds: TTL_MS / 1000,
+    activeCodes: exportsByCode.size,
+    now: Math.floor(Date.now() / 1000),
+  });
+});
 
-	local lastError="NO ENDPOINT RESPONDED"
+app.post("/api/impact-animator/export", (req, res) => {
+  const validation = validPayload(req.body);
 
-	for _,url in ipairs(endpoints) do
-		local ok,response=pcall(function()
-			return HttpService:RequestAsync({
-				Url=url,
-				Method="GET",
-				Headers={["Accept"]="application/json"},
-			})
-		end)
+  if (!validation.ok) {
+    return res.status(400).json(validation);
+  }
 
-		if ok and response.Success then
-			local decoded=HttpService:JSONDecode(response.Body)
-			if decoded.ok==true then
-				return decoded.export or decoded.payload or decoded.data or decoded
-			end
-			lastError=tostring(decoded.error or decoded.message or "UNKNOWN RELAY ERROR")
-		else
-			lastError=ok and ("HTTP "..tostring(response.StatusCode)) or tostring(response)
-		end
-	end
+  evictOldestIfNeeded();
 
-	error(lastError)
-end
+  let code;
 
-importButton.MouseButton1Click:Connect(function()
-	local code=codeBox.Text:upper():gsub("%s","")
-	if not code:match("^IMP[%w]+$") then
-		status.Text="INVALID CODE"
-		return
-	end
+  try {
+    code = uniqueCode();
+  } catch (error) {
+    return res.status(503).json({
+      ok: false,
+      error: "CODE_ALLOCATION_FAILED",
+      message: String(error?.message || error),
+    });
+  }
 
-	importButton.Active=false
-	importButton.Text="IMPORTING..."
-	status.Text="FETCHING "..code
+  const createdAtMs = Date.now();
+  const expiresAtMs = createdAtMs + TTL_MS;
 
-	local ok,payload=pcall(fetch,code)
-	if not ok then
-		status.Text="IMPORT FAILED\n"..tostring(payload)
-		importButton.Active=true
-		importButton.Text="IMPORT"
-		return
-	end
+  const storedPayload = {
+    ...req.body,
+    code,
+    relayVersion: SERVICE_VERSION,
+    createdAt: Math.floor(createdAtMs / 1000),
+    expiresAt: Math.floor(expiresAtMs / 1000),
+  };
 
-	local rigs=payload.rigs or payload.Rigs or {}
-	if type(rigs)~="table" or #rigs==0 then
-		status.Text="IMPORT FAILED\nNO RIG DATA"
-		importButton.Active=true
-		importButton.Text="IMPORT"
-		return
-	end
+  exportsByCode.set(code, {
+    payload: storedPayload,
+    createdAtMs,
+    expiresAtMs,
+  });
 
-	ChangeHistoryService:SetWaypoint("Before Impact Animator Import")
+  console.log(
+    `[Impact Animator] created ${code} ` +
+      `(schema=${validation.schemaVersion}, ` +
+      `sequences=${validation.sequenceCount}, ` +
+      `keyframes=${validation.keyframeCount}, ` +
+      `active=${exportsByCode.size})`
+  );
 
-	local project=Instance.new("Folder")
-	project.Name=clean(payload.projectName or payload.ProjectName or payload.name or payload.Name or "Impact Animation")
-	project.Parent=workspace
+  return res.status(201).json({
+    ok: true,
+    code,
+    relayVersion: SERVICE_VERSION,
+    expiresIn: TTL_MS / 1000,
+    expiresAt: Math.floor(expiresAtMs / 1000),
+  });
+});
 
-	local rigCount=0
-	local keyCount=0
+app.get("/api/impact-animator/export/:code", (req, res) => {
+  cleanupExpired();
 
-	for index,data in ipairs(rigs) do
-		local rig=rigFromData(data)
-		if rig then
-			rig.Parent=project
-			rig:PivotTo(cf(data.Pivot or data.CFrame or data.Position))
-			rigCount+=1
+  const code = String(req.params.code || "")
+    .trim()
+    .toUpperCase();
 
-			local animation=data.Animation or data.animation
-			if not animation and type(payload.keyframeSequences)=="table" then
-				animation=payload.keyframeSequences[data.Name] or payload.keyframeSequences[data.DisplayName] or payload.keyframeSequences[index]
-			end
-			if not animation and type(payload.KeyframeSequences)=="table" then
-				animation=payload.KeyframeSequences[data.Name] or payload.KeyframeSequences[index]
-			end
+  if (!/^IMP[A-Z0-9]{8}$/.test(code)) {
+    return res.status(400).json({
+      ok: false,
+      error: "INVALID_CODE_FORMAT",
+      message: "Impact Animator codes use IMP followed by 8 characters.",
+    });
+  }
 
-			local seq,count=buildSequence(animation,project.Name.."_"..rig.Name)
-			if seq then
-				local container=animContainer(rig)
-				seq.Parent=container
-				if container:IsA("ObjectValue") then container.Value=seq end
-				seq:SetAttribute("ImpactRigName",rig.Name)
-				seq:SetAttribute("ImpactRigIndex",index)
-				seq:SetAttribute("ImpactImporterVersion",VERSION)
-				keyCount+=count
-			end
-		end
-	end
+  const entry = exportsByCode.get(code);
 
-	if rigCount==0 or keyCount==0 then
-		project:Destroy()
-		status.Text="IMPORT FAILED\nNO USABLE RIGS OR KEYFRAMES"
-	else
-		Selection:Set({project})
-		ChangeHistoryService:SetWaypoint("Impact Animator Import")
-		status.Text=("IMPORT COMPLETE\n%d RIG(S)\n%d KEYFRAME(S)\nEACH ANIMATION IS UNDER ITS RIG > AnimSaves"):format(rigCount,keyCount)
-	end
+  if (!entry) {
+    return res.status(404).json({
+      ok: false,
+      error: "CODE_NOT_FOUND_OR_EXPIRED",
+      message:
+        "This IMP code is not active on this relay. It may have expired, " +
+        "or the Render service may have restarted/redeployed.",
+    });
+  }
 
-	importButton.Active=true
-	importButton.Text="IMPORT"
-end)
+  return res.json({
+    ok: true,
+    relayVersion: SERVICE_VERSION,
+    expiresAt: Math.floor(entry.expiresAtMs / 1000),
+    export: entry.payload,
+  });
+});
+
+app.use((err, _req, res, _next) => {
+  if (err?.type === "entity.too.large") {
+    return res.status(413).json({
+      ok: false,
+      error: "EXPORT_TOO_LARGE",
+      maxBytes: MAX_JSON_BYTES,
+    });
+  }
+
+  console.error("[Impact Animator relay error]", err);
+
+  return res.status(500).json({
+    ok: false,
+    error: "INTERNAL_SERVER_ERROR",
+  });
+});
+
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(
+    `[Impact Animator Export Relay v${SERVICE_VERSION}] listening on ${PORT}`
+  );
+});
