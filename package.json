@@ -1,15 +1,17 @@
 {
   "name": "impact-animator-export-relay",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
+  "description": "Short-lived export relay for Impact Animator Studio imports.",
   "main": "server.js",
+  "type": "commonjs",
   "scripts": {
     "start": "node server.js"
   },
-  "dependencies": {
-    "express": "^5.1.0"
-  },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
   }
 }
